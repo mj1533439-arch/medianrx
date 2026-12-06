@@ -1,0 +1,6 @@
+{
+  "name": "MeridianRx",
+  "description": "Clinical pharmacy inventory, dispensing POS, and role-based staff management system.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

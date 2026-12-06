@@ -1,0 +1,328 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'mj1533439@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isActiveStaff() {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function isActiveSeller() {
+      return isActiveStaff() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'seller';
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUser(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'role', 'status', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.role in ['admin', 'seller'] &&
+        data.status in ['active', 'suspended'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'phone', 'licenseNumber', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 32)) &&
+        (!('licenseNumber' in data) || (data.licenseNumber is string && data.licenseNumber.size() <= 64)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminDoc(data, userId) {
+      return data.keys().hasAll(['uid', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'grantedBy', 'createdAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.grantedBy is string && isValidId(data.grantedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMedicine(data) {
+      return data.keys().hasAll([
+          'name', 'genericName', 'sku', 'category', 'dosageForm',
+          'batchNumber', 'expiryDate', 'unitPrice', 'costPrice',
+          'stockQty', 'reorderLevel', 'supplierName', 'requiresPrescription',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'genericName', 'sku', 'category', 'dosageForm',
+          'batchNumber', 'expiryDate', 'unitPrice', 'costPrice',
+          'stockQty', 'reorderLevel', 'supplierName', 'requiresPrescription',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.genericName is string && data.genericName.size() >= 1 && data.genericName.size() <= 120 &&
+        data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40 &&
+        data.category in [
+          'Antibiotics', 'Analgesics', 'Cardiovascular', 'Diabetes',
+          'Respiratory', 'Vitamins', 'Dermatology', 'Gastrointestinal', 'Other'
+        ] &&
+        data.dosageForm in ['Tablet', 'Capsule', 'Syrup', 'Injection', 'Cream', 'Inhaler', 'Drops'] &&
+        data.batchNumber is string && data.batchNumber.size() >= 1 && data.batchNumber.size() <= 40 &&
+        data.expiryDate is string && data.expiryDate.size() == 10 && data.expiryDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.unitPrice is number && data.unitPrice > 0 && data.unitPrice <= 100000 &&
+        data.costPrice is number && data.costPrice >= 0 && data.costPrice <= 100000 &&
+        data.stockQty is int && data.stockQty >= 0 && data.stockQty <= 1000000 &&
+        data.reorderLevel is int && data.reorderLevel >= 0 && data.reorderLevel <= 100000 &&
+        data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 100 &&
+        data.requiresPrescription is bool &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll([
+          'name', 'contactName', 'email', 'phone', 'address',
+          'leadTimeDays', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'contactName', 'email', 'phone', 'address',
+          'leadTimeDays', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.contactName is string && data.contactName.size() >= 1 && data.contactName.size() <= 100 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 32 &&
+        data.address is string && data.address.size() <= 240 &&
+        data.leadTimeDays is int && data.leadTimeDays >= 0 && data.leadTimeDays <= 365 &&
+        data.status in ['active', 'inactive'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSale(data) {
+      return data.keys().hasAll([
+          'invoiceNumber', 'sellerId', 'sellerName', 'customerName',
+          'customerPhone', 'prescriptionRef', 'paymentMethod', 'subtotal',
+          'discount', 'tax', 'totalAmount', 'itemCount', 'itemsSummary',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'invoiceNumber', 'sellerId', 'sellerName', 'customerName',
+          'customerPhone', 'prescriptionRef', 'paymentMethod', 'subtotal',
+          'discount', 'tax', 'totalAmount', 'itemCount', 'itemsSummary',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 40 &&
+        data.sellerId is string && isValidId(data.sellerId) &&
+        data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 80 &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
+        data.customerPhone is string && data.customerPhone.size() <= 32 &&
+        data.prescriptionRef is string && data.prescriptionRef.size() <= 64 &&
+        data.paymentMethod in ['Cash', 'Card', 'Insurance', 'Mobile Pay'] &&
+        data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 10000000 &&
+        data.discount is number && data.discount >= 0 && data.discount <= 10000000 &&
+        data.tax is number && data.tax >= 0 && data.tax <= 10000000 &&
+        data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 10000000 &&
+        data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 50 &&
+        data.itemsSummary is string && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 300 &&
+        data.status in ['completed', 'refunded'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSaleItem(data) {
+      return data.keys().hasAll(['medicineId', 'medicineName', 'sku', 'quantity', 'unitPrice', 'lineTotal']) &&
+        data.keys().hasOnly(['medicineId', 'medicineName', 'sku', 'quantity', 'unitPrice', 'lineTotal']) &&
+        data.medicineId is string && isValidId(data.medicineId) &&
+        data.medicineName is string && data.medicineName.size() >= 1 && data.medicineName.size() <= 120 &&
+        data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40 &&
+        data.quantity is int && data.quantity >= 1 && data.quantity <= 10000 &&
+        data.unitPrice is number && data.unitPrice > 0 && data.unitPrice <= 100000 &&
+        data.lineTotal is number && data.lineTotal > 0 && data.lineTotal <= 10000000;
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUser(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().status == 'active' &&
+        (incoming().role == 'seller' || (incoming().role == 'admin' && isAdmin()));
+      allow update: if isValidId(userId) &&
+        isVerified() &&
+        isValidUser(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && docId == 'info' && (isOwner(userId) || isAdmin());
+        allow list: if isAdmin();
+        allow create: if isValidId(userId) &&
+          isValidId(docId) &&
+          docId == 'info' &&
+          isOwner(userId) &&
+          isValidUserPrivate(incoming(), userId) &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId) &&
+          isValidId(docId) &&
+          docId == 'info' &&
+          isVerified() &&
+          isValidUserPrivate(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'licenseNumber', 'updatedAt']))
+          );
+        allow delete: if isValidId(userId) && isValidId(docId) && isAdmin();
+      }
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        isAdmin() &&
+        isValidAdminDoc(incoming(), userId) &&
+        incoming().grantedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+    }
+
+    match /medicines/{medicineId} {
+      allow get: if isValidId(medicineId) && (isAdmin() || isActiveStaff());
+      allow list: if isAdmin() || isActiveStaff();
+      allow create: if isValidId(medicineId) &&
+        isAdmin() &&
+        isValidMedicine(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(medicineId) &&
+        isVerified() &&
+        isValidMedicine(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isActiveSeller() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['stockQty', 'updatedAt']) &&
+            incoming().stockQty < existing().stockQty
+          )
+        );
+      allow delete: if isValidId(medicineId) && isAdmin();
+    }
+
+    match /suppliers/{supplierId} {
+      allow get: if isValidId(supplierId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(supplierId) &&
+        isAdmin() &&
+        isValidSupplier(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(supplierId) &&
+        isAdmin() &&
+        isValidSupplier(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'contactName', 'email', 'phone', 'address', 'leadTimeDays', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(supplierId) && isAdmin();
+    }
+
+    match /sales/{saleId} {
+      allow get: if isValidId(saleId) && (isAdmin() || (isVerified() && existing().sellerId == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.sellerId == request.auth.uid);
+      allow create: if isValidId(saleId) &&
+        (isAdmin() || isActiveStaff()) &&
+        isValidSale(incoming()) &&
+        incoming().sellerId == request.auth.uid &&
+        incoming().status == 'completed' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(saleId) &&
+        isAdmin() &&
+        isValidSale(incoming()) &&
+        incoming().sellerId == existing().sellerId &&
+        incoming().invoiceNumber == existing().invoiceNumber &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (existing().status != 'refunded' || incoming().status == 'refunded') &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if false;
+
+      match /items/{itemId} {
+        allow get: if isValidId(saleId) && isValidId(itemId) && (
+          isAdmin() ||
+          (isVerified() && get(/databases/$(database)/documents/sales/$(saleId)).data.sellerId == request.auth.uid)
+        );
+        allow list: if isAdmin() || (
+          isVerified() && get(/databases/$(database)/documents/sales/$(saleId)).data.sellerId == request.auth.uid
+        );
+        allow create: if isValidId(saleId) &&
+          isValidId(itemId) &&
+          (isAdmin() || isActiveStaff()) &&
+          isValidSaleItem(incoming()) &&
+          exists(/databases/$(database)/documents/medicines/$(incoming().medicineId)) &&
+          existsAfter(/databases/$(database)/documents/sales/$(saleId)) &&
+          getAfter(/databases/$(database)/documents/sales/$(saleId)).data.sellerId == request.auth.uid;
+        allow update, delete: if false;
+      }
+    }
+  }
+}
